@@ -1,1103 +1,1242 @@
 
+/* ==========================================
+   OUTLET ROUTE – FINAL OPTIMIZED VERSION
+   8-DIRECTION SMART LABEL PLACEMENT
+   FIXED START: 28.432970, 77.079961
+========================================== */
 
-// ⚡ Supabase Configuration
-const SUPABASE_URL = "https://vwmmekqsncajubsqoitd.supabase.co";
-const SUPABASE_ANON_KEY = "sb_publishable_saFTZ0xJ4l1yoEUCeDNmZQ_2IonEsgU";
-const PAGE_SIZE = 100;
+const SHEET_ID = "1u7RN-0d34sy01gXlJjc16C-ZTOdsQPj94X9NXSWabqo";
+const SHEET_TAB = "location";
 
-let allRows = [];
-let filteredRows = [];
-let currentPage = 1;
-let currentSheet = "outstanding";
-let sortKey = "";
-let sortDirection = 1;
+const START_LOCATION = {
+    lat: 28.432970,
+    lng: 77.079961
+};
 
-const $ = id => document.getElementById(id);
+const CACHE_KEY = "outlet_route_cache_v3";
+const CACHE_TIME = 6 * 60 * 60 * 1000;
 
-// 🔢 Helper Functions
-function number(value) {
-  const n = Number(String(value ?? "").replace(/[₹,\s]/g, ""));
-  return Number.isFinite(n) ? n : 0;
+let outlets = [];
+let outletLookup = new Map();
+let allOutletData = [];
+
+let map;
+let markerLayer;
+let routeLayer = null;
+
+let currentLocation = null;
+let sheetPromise = null;
+let searchTimer = null;
+let searchToken = 0;
+let routeToken = 0;
+let lastSearch = "";
+
+let outletMarkers = [];
+let labelFrame = null;
+
+// ==========================================
+// MAP INITIALIZATION
+// ==========================================
+
+map = L.map("map", {
+    preferCanvas: true,
+    zoomControl: true
+}).setView([START_LOCATION.lat, START_LOCATION.lng], 12);
+
+L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 19,
+    attribution: "&copy; OpenStreetMap",
+    updateWhenIdle: true,
+    keepBuffer: 3
+}).addTo(map);
+
+markerLayer = L.layerGroup().addTo(map);
+
+// ==========================================
+// COMMON FUNCTIONS
+// ==========================================
+
+function setStatus(message) {
+    document.getElementById("status").textContent = message;
 }
 
-function money(value) {
-  return "₹" + number(value).toLocaleString("en-IN", {
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 2
-  });
+function safe(value) {
+    return String(value ?? "").replace(/[&<>"']/g, c => ({
+        "&": "&amp;",
+        "<": "&lt;",
+        ">": "&gt;",
+        '"': "&quot;",
+        "'": "&#39;"
+    }[c]));
 }
 
-function keyName(value) {
-  return String(value ?? "")
-    .trim()
-    .toLowerCase()
-    .replace(/[\s_-]+/g, "");
+function parseIds() {
+    return [...new Set(
+        document.getElementById("ids").value
+            .split(/[\s,;]+/)
+            .map(x => x.trim())
+            .filter(Boolean)
+    )];
 }
 
-function get(row, names) {
-  if (!row) return "";
+function distance(a, b) {
+    const R = 6371;
+    const rad = x => x * Math.PI / 180;
 
-  const keys = Object.keys(row);
+    const dLat = rad(b.lat - a.lat);
+    const dLng = rad(b.lng - a.lng);
 
-  for (const name of names) {
-    const key = keys.find(k => keyName(k) === keyName(name));
+    const x =
+        Math.sin(dLat / 2) ** 2 +
+        Math.cos(rad(a.lat)) *
+        Math.cos(rad(b.lat)) *
+        Math.sin(dLng / 2) ** 2;
 
-    if (
-      key !== undefined &&
-      row[key] !== "" &&
-      row[key] !== null &&
-      row[key] !== undefined
-    ) {
-      return row[key];
-    }
-  }
-
-  return "";
-}
-
-function amount(row) {
-  return number(get(row, [
-    "Amount",
-    "Bill Amount",
-    "Bill_Amount",
-    "Total Amount"
-  ]));
-}
-
-function recovery(row) {
-  const explicit = get(row, [
-    "Recovery",
-    "Recovery Amount",
-    "Recovered Amount"
-  ]);
-
-  if (explicit !== "") return number(explicit);
-
-  return (
-    number(get(row, ["Cash"])) +
-    number(get(row, ["Online"])) +
-    number(get(row, ["Cheque", "Cheaque", "Cheques"]))
-  );
-}
-
-function pending(row) {
-  const explicit = get(row, [
-    "Pending",
-    "Pending.....",
-    "Outstanding",
-    "Balance"
-  ]);
-
-  if (explicit !== "") return number(explicit);
-
-  return Math.max(0, amount(row) - recovery(row));
-}
-
-// 📅 Date Helpers
-function parseDate(row) {
-  const raw = get(row, [
-    "Date",
-    "Bill Date",
-    "Sale Date",
-    "Created Date",
-    "created_at"
-  ]);
-
-  if (!raw) return null;
-
-  const value = String(raw).trim();
-  let match = value.match(/^(\d{1,2})-([A-Za-z]{3})-(\d{4})$/);
-
-  if (match) {
-    const months = [
-      "Jan", "Feb", "Mar", "Apr", "May", "Jun",
-      "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
-    ];
-
-    const month = months.findIndex(
-      m => m.toLowerCase() === match[2].toLowerCase()
+    return 2 * R * Math.atan2(
+        Math.sqrt(x),
+        Math.sqrt(1 - x)
     );
-
-    if (month >= 0) {
-      return new Date(+match[3], month, +match[1]);
-    }
-  }
-
-  match = value.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
-
-  if (match) {
-    return new Date(+match[3], +match[2] - 1, +match[1]);
-  }
-
-  match = value.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
-
-  if (match) {
-    return new Date(+match[1], +match[2] - 1, +match[3]);
-  }
-
-  const date = new Date(value);
-
-  return Number.isNaN(date.getTime()) ? null : date;
 }
 
-function dateKey(date) {
-  if (!date) return "";
+// ==========================================
+// GOOGLE SHEET CACHE
+// ==========================================
 
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
-}
+function buildLookup(data) {
+    allOutletData = data || [];
+    outletLookup = new Map();
 
-function weekOf(date) {
-  if (!date) return { key: "", label: "No date" };
-
-  const start = new Date(
-    date.getFullYear(),
-    date.getMonth(),
-    date.getDate()
-  );
-
-  start.setDate(start.getDate() - ((start.getDay() + 6) % 7));
-
-  const end = new Date(start);
-  end.setDate(end.getDate() + 6);
-
-  const fmt = d => d.toLocaleDateString("en-IN", {
-    day: "2-digit",
-    month: "short"
-  });
-
-  return {
-    key: dateKey(start),
-    label: `${fmt(start)} – ${fmt(end)}`
-  };
-}
-
-function weekday(row) {
-  const saved = get(row, ["Weekday", "Day"]);
-
-  if (saved) return String(saved);
-
-  const d = parseDate(row);
-
-  return d
-    ? d.toLocaleDateString("en-IN", { weekday: "long" })
-    : "";
-}
-
-// 💳 Payment Status
-function status(row) {
-  const s = String(
-    get(row, ["Status", "Payment Status", "Bill Status"])
-  ).toLowerCase();
-
-  if (s.includes("part")) return "part";
-  if (s.includes("paid") || pending(row) <= 0) return "paid";
-
-  return "due";
-}
-
-function statusHTML(row) {
-  const s = status(row);
-
-  const label =
-    s === "paid" ? "Paid" :
-    s === "part" ? "Part Paid" : "Due";
-
-  return `<span class="status-badge status-${s}">${label}</span>`;
-}
-
-// 🛡️ HTML Safety
-function escapeHTML(value) {
-  return String(value ?? "").replace(/[&<>"']/g, c => ({
-    "&": "&amp;",
-    "<": "&lt;",
-    ">": "&gt;",
-    '"': "&quot;",
-    "'": "&#39;"
-  }[c]));
-}
-
-// 📍 LOCATION LINK FIX
-function locationHTML(value) {
-  const raw = String(value ?? "").trim();
-
-  if (!raw) return "—";
-
-  // Google Maps links and other direct HTTP/HTTPS URLs
-  if (/^https?:\/\//i.test(raw)) {
-    try {
-      const parsed = new URL(raw);
-
-      if (!["http:", "https:"].includes(parsed.protocol)) {
-        return escapeHTML(raw);
-      }
-
-      return `<a href="${escapeHTML(parsed.href)}"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  title="Open location in a new tab">📍 Open Location</a>`;
-    } catch (_) {
-      return escapeHTML(raw);
-    }
-  }
-
-  // Google Maps short links or maps.google.com links without a scheme
-  if (/^(www\.)?(google\.[^/]+\/maps|maps\.google\.[^/]+|maps\.app\.goo\.gl|goo\.gl\/maps)/i.test(raw)) {
-    return `<a href="https://${escapeHTML(raw)}"
-                target="_blank"
-                rel="noopener noreferrer">📍 Open Location</a>`;
-  }
-
-  // Coordinates such as 28.4595,77.0266
-  const coordinates = raw.match(
-    /^\s*(-?\d{1,3}(?:\.\d+)?)\s*,\s*(-?\d{1,3}(?:\.\d+)?)\s*$/
-  );
-
-  if (coordinates) {
-    const lat = Number(coordinates[1]);
-    const lon = Number(coordinates[2]);
-
-    if (lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180) {
-      const mapURL =
-        `https://www.google.com/maps?q=${encodeURIComponent(`${lat},${lon}`)}`;
-
-      return `<a href="${mapURL}"
-                  target="_blank"
-                  rel="noopener noreferrer">📍 Open Location</a>`;
-    }
-  }
-
-  // Plain address or location text
-  const searchURL =
-    `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(raw)}`;
-
-  return `<a href="${searchURL}"
-              target="_blank"
-              rel="noopener noreferrer">📍 Search Location</a>`;
-}
-
-function showToast(message) {
-  const el = $("toast");
-
-  if (!el) return;
-
-  el.textContent = message;
-  el.classList.add("show");
-
-  setTimeout(() => el.classList.remove("show"), 2500);
-}
-
-// 🔒 Switch Sheet
-function switchSheet(tableName, btnElement) {
-  if (tableName.toLowerCase() === "master_sales_data") {
-    const password = prompt(
-      "Access Restricted! Enter Password to view Master Sales Data:"
-    );
-
-    if (password !== "ascend") {
-      alert("Incorrect Password! Access Denied.");
-      return;
-    }
-  }
-
-  document.querySelectorAll(".tab-btn, [data-sheet]")
-    .forEach(b => b.classList.remove("active"));
-
-  if (btnElement) btnElement.classList.add("active");
-
-  currentSheet = tableName;
-  currentPage = 1;
-  sortKey = "";
-  sortDirection = 1;
-
-  const brandFilter = $("brandFilter");
-  const mrpFilter = $("mrpFilter");
-
-  if (currentSheet.toLowerCase() === "sku_master_data") {
-    if (brandFilter) brandFilter.style.display = "inline-block";
-    if (mrpFilter) mrpFilter.style.display = "inline-block";
-  } else {
-    if (brandFilter) {
-      brandFilter.style.display = "none";
-      brandFilter.value = "";
-    }
-
-    if (mrpFilter) {
-      mrpFilter.style.display = "none";
-      mrpFilter.value = "";
-    }
-  }
-
-  if ($("pageTitle")) {
-    $("pageTitle").textContent =
-      currentSheet.replace(/_/g, " ") + " Overview";
-  }
-
-  if ($("tableTitle")) {
-    $("tableTitle").textContent =
-      currentSheet.replace(/_/g, " ") + " Bills";
-  }
-
-  loadSheetData();
-}
-
-// 📡 Load Data from Supabase
-async function loadSheetData() {
-  const tableBody = $("tableBody");
-  const tableHead = $("tableHead");
-
-  let targetTable = currentSheet;
-
-  if (currentSheet.toLowerCase() === "outstanding") {
-    targetTable = "Outstanding";
-  }
-
-  const displayName =
-    targetTable === "DA Sheet"
-      ? "DA Sheet (Automation)"
-      : targetTable;
-
-  if (tableBody) {
-    tableBody.innerHTML =
-      `<tr><td class="loading" colspan="18">Loading ${escapeHTML(displayName)} Data from Supabase...</td></tr>`;
-  }
-
-  if (tableHead) tableHead.innerHTML = "";
-
-  try {
-    const endpoint =
-      `${SUPABASE_URL}/rest/v1/${encodeURIComponent(targetTable)}?select=*&limit=50000`;
-
-    const response = await fetch(endpoint, {
-      method: "GET",
-      headers: {
-        "apikey": SUPABASE_ANON_KEY,
-        "Authorization": `Bearer ${SUPABASE_ANON_KEY}`,
-        "Content-Type": "application/json"
-      }
+    allOutletData.forEach(row => {
+        const id = String(row["Outlet Id"] ?? "").trim();
+        if (id) outletLookup.set(id, row);
     });
+}
+
+function loadCache() {
+    try {
+        const cached = JSON.parse(
+            localStorage.getItem(CACHE_KEY) || "null"
+        );
+
+        if (!cached || !Array.isArray(cached.data)) return false;
+
+        buildLookup(cached.data);
+        return Date.now() - cached.savedAt < CACHE_TIME;
+
+    } catch (e) {
+        return false;
+    }
+}
+
+async function fetchSheet() {
+    const url =
+        `https://opensheet.elk.sh/${SHEET_ID}/${encodeURIComponent(SHEET_TAB)}`;
+
+    const response = await fetch(url);
 
     if (!response.ok) {
-      let errorMessage = "Failed to fetch data from Supabase";
-
-      try {
-        const errData = await response.json();
-        errorMessage = errData.message || errData.details || errorMessage;
-      } catch (_) {}
-
-      throw new Error(errorMessage);
+        throw new Error("Google Sheet data load nahi hua.");
     }
 
     const data = await response.json();
 
     if (!Array.isArray(data)) {
-      throw new Error("Supabase response is not a data array.");
+        throw new Error("Google Sheet data format galat hai.");
     }
 
-    allRows = data;
+    buildLookup(data);
 
-    populateUsers();
-    populateWeeks();
-
-    if (currentSheet.toLowerCase() === "sku_master_data") {
-      populateSkuDropdowns();
+    try {
+        localStorage.setItem(
+            CACHE_KEY,
+            JSON.stringify({
+                savedAt: Date.now(),
+                data
+            })
+        );
+    } catch (e) {
+        console.warn("Browser cache save nahi hua.");
     }
 
-    filterAndRender();
-
-    showToast(`${allRows.length} records loaded successfully!`);
-  } catch (error) {
-    console.error("Supabase loading error:", error);
-
-    if (tableBody) {
-      tableBody.innerHTML =
-        `<tr><td class="loading" style="color:red" colspan="18">Error fetching data: ${escapeHTML(error.message)}</td></tr>`;
-    }
-  }
+    return data;
 }
 
-// 👥 User / GTM Filter
-function populateUsers() {
-  const select = $("userFilter");
+function refreshSheetInBackground() {
+    if (sheetPromise) return sheetPromise;
 
-  if (!select) return;
+    sheetPromise = fetchSheet()
+        .catch(error => {
+            console.warn("Background refresh:", error);
+        })
+        .finally(() => {
+            sheetPromise = null;
+        });
 
-  const previous = select.value;
-
-  const userKey = allRows.length
-    ? Object.keys(allRows[0]).find(
-        k => k.toLowerCase().includes("user") ||
-             k.toLowerCase().includes("gtm")
-      )
-    : null;
-
-  const values = userKey
-    ? [...new Set(
-        allRows.map(r => String(r[userKey] || "").trim()).filter(Boolean)
-      )].sort()
-    : [];
-
-  select.innerHTML =
-    '<option value="">All Users / GTM</option>' +
-    values.map(v =>
-      `<option value="${escapeHTML(v)}">${escapeHTML(v)}</option>`
-    ).join("");
-
-  select.value = values.includes(previous) ? previous : "";
+    return sheetPromise;
 }
 
-// 📅 Week Filter
-function populateWeeks() {
-  const select = $("weekFilter");
+async function ensureSheet() {
+    if (allOutletData.length) return allOutletData;
 
-  if (!select) return;
+    const fresh = loadCache();
 
-  const previous = select.value;
-  const weeks = new Map();
+    if (allOutletData.length) {
+        if (!fresh) refreshSheetInBackground();
+        return allOutletData;
+    }
 
-  allRows.forEach(row => {
-    const w = weekOf(parseDate(row));
-    if (w.key) weeks.set(w.key, w.label);
-  });
-
-  const ordered = [...weeks.entries()]
-    .sort((a, b) => b[0].localeCompare(a[0]));
-
-  select.innerHTML =
-    '<option value="">All Weeks</option>' +
-    ordered.map(([key, label]) =>
-      `<option value="${escapeHTML(key)}">${escapeHTML(label)}</option>`
-    ).join("");
-
-  if (weeks.has(previous)) select.value = previous;
+    return refreshSheetInBackground();
 }
 
-// 📦 SKU Dropdowns
-function populateSkuDropdowns() {
-  const brandFilter = $("brandFilter");
-  const mrpFilter = $("mrpFilter");
+// ==========================================
+// SECTION SWITCHING
+// ==========================================
 
-  if (!brandFilter || !mrpFilter) return;
+function showSection(sectionId, button) {
+    document.querySelectorAll(".content-section")
+        .forEach(section => section.classList.remove("active"));
 
-  brandFilter.innerHTML = '<option value="">All Brands</option>';
-  mrpFilter.innerHTML = '<option value="">All MRP (Per Pcs)</option>';
+    document.getElementById(sectionId).classList.add("active");
 
-  const brands = new Set();
-  const mrps = new Set();
+    document.querySelectorAll(".section-tab")
+        .forEach(tab => tab.classList.remove("active"));
 
-  allRows.forEach(row => {
-    const brand = get(row, ["brand", "Brand"]);
-    const mrp = get(row, ["mrp_per_pcs", "MRP Per Pcs"]);
+    button.classList.add("active");
 
-    if (brand !== "") brands.add(String(brand));
-    if (mrp !== "") mrps.add(String(mrp));
-  });
-
-  [...brands].sort().forEach(b => {
-    const opt = document.createElement("option");
-    opt.value = b;
-    opt.textContent = b;
-    brandFilter.appendChild(opt);
-  });
-
-  [...mrps].sort((a, b) => number(a) - number(b)).forEach(m => {
-    const opt = document.createElement("option");
-    opt.value = m;
-    opt.textContent = m;
-    mrpFilter.appendChild(opt);
-  });
+    if (sectionId === "mapSection") {
+        requestAnimationFrame(() => {
+            map.invalidateSize(false);
+            scheduleLabelPlacement();
+        });
+    }
 }
 
-// 📆 Date Filter
-function passesDate(row) {
-  const dateFilter = $("dateFilter");
+// ==========================================
+// FULL SCREEN MAP
+// ==========================================
 
-  if (!dateFilter) return true;
+function toggleFullMap() {
+    const section = document.getElementById("mapSection");
+    const button = section.querySelector(".fullscreen-btn");
 
-  const mode = dateFilter.value;
+    const isFull = section.classList.toggle("map-fullscreen");
 
-  if (!mode || mode === "all") return true;
+    document.body.classList.toggle("map-is-fullscreen", isFull);
 
-  const d = parseDate(row);
+    button.textContent = isFull
+        ? "✕ Close Full Screen"
+        : "⛶ Full Screen";
 
-  if (!d) return false;
-
-  const day = new Date();
-  day.setHours(0, 0, 0, 0);
-
-  const date = new Date(d);
-  date.setHours(0, 0, 0, 0);
-
-  if (mode === "today") {
-    return date.getTime() === day.getTime();
-  }
-
-  if (mode === "yesterday") {
-    const yest = new Date(day);
-    yest.setDate(yest.getDate() - 1);
-    return date.getTime() === yest.getTime();
-  }
-
-  if (mode === "this_month") {
-    const startOfMonth = new Date(
-      day.getFullYear(),
-      day.getMonth(),
-      1
-    );
-
-    return date >= startOfMonth && date <= day;
-  }
-
-  if (mode === "7" || mode === "30") {
-    const from = new Date(day);
-    from.setDate(from.getDate() - Number(mode) + 1);
-
-    return date >= from && date <= day;
-  }
-
-  if (mode === "custom") {
-    const from = $("startDate")?.value
-      ? new Date($("startDate").value + "T00:00:00")
-      : null;
-
-    const to = $("endDate")?.value
-      ? new Date($("endDate").value + "T23:59:59")
-      : null;
-
-    return (!from || date >= from) && (!to || date <= to);
-  }
-
-  return true;
-}
-
-// 🔍 Filters + Sorting
-function filterAndRender() {
-  const query = ($("searchBox")?.value || "").trim().toLowerCase();
-  const user = $("userFilter")?.value || "";
-  const day = $("weekdayFilter")?.value || "";
-  const week = $("weekFilter")?.value || "";
-  const payment = $("statusFilter")?.value || "";
-  const selectedBrand = $("brandFilter")?.value || "";
-  const selectedMrp = $("mrpFilter")?.value || "";
-
-  filteredRows = allRows.filter(row => {
-    if (
-      query &&
-      !Object.values(row).join(" ").toLowerCase().includes(query)
-    ) {
-      return false;
-    }
-
-    if (
-      user &&
-      String(get(row, ["User", "GTM", "Salesperson", "Sales Person"])).trim() !== user
-    ) {
-      return false;
-    }
-
-    if (day && weekday(row).toLowerCase() !== day.toLowerCase()) {
-      return false;
-    }
-
-    if (week && weekOf(parseDate(row)).key !== week) {
-      return false;
-    }
-
-    if (payment && status(row) !== payment) {
-      return false;
-    }
-
-    if (currentSheet.toLowerCase() === "sku_master_data") {
-      if (
-        selectedBrand &&
-        String(get(row, ["brand", "Brand"])).trim() !== selectedBrand
-      ) {
-        return false;
-      }
-
-      if (
-        selectedMrp &&
-        String(get(row, ["mrp_per_pcs", "MRP Per Pcs"])) !== selectedMrp
-      ) {
-        return false;
-      }
-    }
-
-    if (!passesDate(row)) return false;
-
-    return true;
-  });
-// Yeh rahi wo 1 line jo yahan lagani hai:
-  if (!sortKey && filteredRows.length > 0) { sortKey = Object.keys(filteredRows[0]).find(k => ["bill_no", "billno", "bill number", "bill no"].includes(keyName(k))) || ""; sortDirection = 1; }
-  if (sortKey) {
-    filteredRows.sort((a, b) => {
-      const av = get(a, [sortKey]);
-      const bv = get(b, [sortKey]);
-
-      const an = Number(av);
-      const bn = Number(bv);
-
-      if (
-        av !== "" &&
-        bv !== "" &&
-        Number.isFinite(an) &&
-        Number.isFinite(bn)
-      ) {
-        return (an - bn) * sortDirection;
-      }
-
-      return String(av ?? "").localeCompare(
-        String(bv ?? ""),
-        undefined,
-        { numeric: true }
-      ) * sortDirection;
+    requestAnimationFrame(() => {
+        map.invalidateSize(false);
+        scheduleLabelPlacement();
     });
-  }
-
-  currentPage = 1;
-
-  updateSummary();
-  renderTable();
 }
 
-// 📊 Summary Cards
-function updateSummary() {
-  if ($("totalAmountSum")) {
-    $("totalAmountSum").textContent =
-      money(filteredRows.reduce((s, r) => s + amount(r), 0));
-  }
+// ==========================================
+// OPTIONAL GPS
+// ==========================================
 
-  if ($("totalRecoverySum")) {
-    $("totalRecoverySum").textContent =
-      money(filteredRows.reduce((s, r) => s + recovery(r), 0));
-  }
-
-  if ($("totalPendingSum")) {
-    $("totalPendingSum").textContent =
-      money(filteredRows.reduce((s, r) => s + pending(r), 0));
-  }
-
-  if ($("totalBillsCount")) {
-    $("totalBillsCount").textContent =
-      filteredRows.length.toLocaleString("en-IN");
-  }
-}
-
-// 📋 Default Columns — Other Tabs
-const defaultColumns = [
-  ["Distributor", ["Distributor"], "text"],
-  ["Delivery Date", ["Delivery Date"], "text"],
-  ["Date", ["Date", "Bill Date", "Sale Date"], "date"],
-  ["Weekday", [], "weekday"],
-  ["GTM / User", ["User", "GTM", "Salesperson", "Sales Person"], "text"],
-  ["Outlet Name", ["Outlet_Name", "Outlet Name", "Outlet"], "text"],
-  [
-    "Outlet ID",
-    [
-      "Outlet_ID",
-      "Outlet ID",
-      "Outlet Id",
-      "OutletID",
-      "OutletId",
-      "Outlet Code",
-      "Outlet_Code",
-      "Customer Outlet ID"
-    ],
-    "text"
-  ],
-  ["Bill No", ["Bill_No", "Bill No", "Bill Number"], "text"],
-  ["Bill Amount", ["Amount", "Bill Amount", "Bill_Amount", "Total Amount"], "amount"],
-  ["Recovery", ["Recovery", "Recovery Amount", "Recovered Amount"], "recovery"],
-  ["Pending", ["Pending", "Pending Amount", "Outstanding", "Balance"], "pending"],
-  ["Rider", ["Rider Name", "Rider_Name", "Rider", "DA"], "text"],
-  ["Status", ["Status", "Payment Status", "Bill Status"], "status"],
-  ["Description", ["Description", "Description", "Description"]],
-   ["Reating", ["Reating", "Reating.", "Outlet Rating","Reting..."], "text"]
-];
-
-// 🧾 Master_Sales_Data — EXACT 18 COLUMNS
-const masterSalesColumns = [
-  ["Delivery Date", ["Delivery Date"], "text"],
-  ["Sale Date", ["Sale Date"], "date"],
-  ["User", ["User"], "text"],
-  ["Outlet_Name", ["Outlet_Name", "Outlet Name"], "text"],
-  [
-    "Outlet_ID",
-    ["Outlet_ID", "Outlet ID", "Outlet Id", "OutletID", "Outlet Code"],
-    "text"
-  ],
-  ["Bill_No", ["Bill_No", "Bill No", "Bill Number"], "text"],
-  ["Amount", ["Amount"], "amount"],
-  ["Cash", ["Cash"], "text"],
-  ["Online", ["Online"], "text"],
-  ["Credit", ["Credit"], "text"],
-  ["Cheaque", ["Cheaque", "Cheque", "Cheques"], "text"],
-  ["Rider", ["Rider"], "text"],
-  ["Status", ["Status"], "text"],
-  ["Panel status", ["Panel status", "Panel_Status", "PanelStatus"], "text"],
-  ["Diff", ["Diff"], "text"],
-  ["Category", ["Category"], "text"],
-  ["Expire", ["Expire"], "text"],
-  ["Description", ["Description"], "text"],
-  ["Reating", ["Reating", "Reating.", "Outlet Rating","Reting..."], "text"]
-];
-
-// 🚚 DA Sheet — FIXED 14 COLUMNS
-const daSheetColumns = [
-  ["Sale Date", ["Sale Date"], "date"],
-  ["User", ["User"], "text"],
-  ["Outlet name", ["Outlet_Name", "Outlet name", "Outlet Name"], "text"],
-  ["Bill_No", ["Bill_No", "Bill No", "Bill Number"], "text"],
-  ["Amount", ["Amount"], "amount"],
-  ["Cash", ["Cash"], "text"],
-  ["Online", ["Online"], "text"],
-  ["Credit", ["Credit"], "text"],
-  ["Pending", ["Pending" ], "pending"],
-  ["Credit Allow", ["Credit Allow", "Credit_Allow", "Credit Allowance"], "text"],
-  ["Status", ["Status"], "text"],
-  ["Location", ["Location", "Map Link", "Location Link"], "location"],
-  ["Rider", ["Rider", "Rider Name", "Rider_Name", "DA"], "text"],
-  ["Reating", ["Reating", "Reating.", "Outlet Rating"], "text"]
-];
-const finalDataColumns = [
-  ["Distributor", ["Distributor"], "text"],
-  ["Date", ["Date", "Sale Date"], "date"],
-  ["User", ["User"], "text"],
-  ["Outlet name", ["Outlet name", "Outlet_Name", "Outlet Name"], "text"],
-  ["Outlet_ID", ["Outlet_ID", "Outlet ID", "Outlet Id"], "text"],
-  ["Bill_No", ["Bill_No", "Bill No", "Bill Number"], "text"],
-  ["Amount", ["Amount"], ],
-  ["Cash", ["Cash"], ],
-  ["Online", ["Online"], ],
-  ["Credit", ["Credit"], ],
-  ["Cheques", ["Cheques", "Cheque", "Check"], ],
-  ["Rider name", ["Rider name", "Rider_Name", "Rider", "DA"], "text"],
-  ["Remark", ["Remark", "Remarks"], "text"],
-  ["Recovery", ["Recovery"], "amount"],
-  ["Pending.....", ["Pending.....", "Pending", "Pending Amount", "Outstanding"], "pending"],
-  ["CN", ["CN"], "text"],
-  ["Description", ["Description"], "text"],
-  ["No", ["No"], "text"],
-  ["Mon", ["Mon"], "text"],
-  ["Reating.", ["Reating.", "Reating", "Rating"], "text"]
-];
-
-// 🧱 Render Cell
-function cell(row, column) {
-  const [label, aliases, type] = column;
-  const value = get(row, aliases.length ? aliases : [label]);
-
-  if (type === "location") {
-    return `<td>${locationHTML(value)}</td>`;
-  }
-
-  if (type === "date") {
-    const d = parseDate(row);
-
-    return `<td>${
-      d
-        ? escapeHTML(d.toLocaleDateString("en-GB", {
-            day: "2-digit",
-            month: "short",
-            year: "numeric"
-          }))
-        : escapeHTML(value || "—")
-    }</td>`;
-  }
-
-  if (type === "week") {
-    return `<td><span class="week-badge">${escapeHTML(weekOf(parseDate(row)).label)}</span></td>`;
-  }
-
-  if (type === "weekday") {
-    return `<td>${escapeHTML(weekday(row) || "—")}</td>`;
-  }
-
-  if (type === "amount") {
-    return `<td class="amount-cell">${money(amount(row))}</td>`;
-  }
-
-  if (type === "recovery") {
-    return `<td class="recovery-cell">${money(recovery(row))}</td>`;
-  }
-
-  if (type === "pending") {
-    return `<td class="pending-cell">${money(pending(row))}</td>`;
-  }
-
-  if (type === "status") {
-    return `<td>${statusHTML(row)}</td>`;
-  }
-
-  const stringVal = String(value ?? "").trim();
-
-  // Make URLs clickable in other tabs too
-  if (/^https?:\/\//i.test(stringVal)) {
-    return `<td><a href="${escapeHTML(stringVal)}" target="_blank" rel="noopener noreferrer">📍 Open Link</a></td>`;
-  }
-
-  return `<td>${escapeHTML(stringVal || "—")}</td>`;
-}
-
-// 📊 Main Table Rendering
-function renderTable() {
-  const tableHead = $("tableHead");
-  const tableBody = $("tableBody");
-
-  if (!tableHead || !tableBody) return;
-
-  let activeColumns = defaultColumns;
-  const sheetName = currentSheet.toLowerCase();
-
-  if (sheetName === "master_sales_data") {
-  activeColumns = masterSalesColumns;
-
-} else if (sheetName === "da sheet") {
-  activeColumns = daSheetColumns;
-
-} else if (sheetName === "final data") {
-  activeColumns = finalDataColumns;
-
-} else if (sheetName === "sku_master_data") {
-  if (filteredRows.length > 0) {
-    const keys = Object.keys(filteredRows[0])
-      .filter(k => k !== "id");
-
-      activeColumns = keys.map(k => [
-        k.replace(/_/g, " "),
-        [k],
-        "text"
-      ]);
-    }
-  } else if (
-    filteredRows.length > 0 &&
-    !get(filteredRows[0], ["Amount", "Bill Amount", "Bill_Amount"])
-  ) {
-    const keys = Object.keys(filteredRows[0])
-      .filter(k => k !== "id");
-
-    activeColumns = keys.map(k => [
-      k.replace(/_/g, " "),
-      [k],
-      "text"
-    ]);
-  }
-
-  tableHead.innerHTML =
-    "<tr>" +
-    activeColumns.map((c, i) =>
-      `<th data-index="${i}">${escapeHTML(c[0])} ↕</th>`
-    ).join("") +
-    "</tr>";
-
-  tableHead.querySelectorAll("th").forEach(th => {
-    th.onclick = () => {
-      const col = activeColumns[Number(th.dataset.index)];
-      const newKey = col[1][0] || col[0];
-
-      if (sortKey === newKey) {
-        sortDirection *= -1;
-      } else {
-        sortKey = newKey;
-        sortDirection = 1;
-      }
-
-      filterAndRender();
-    };
-  });
-
-  const pages = Math.max(1, Math.ceil(filteredRows.length / PAGE_SIZE));
-
-  currentPage = Math.min(currentPage, pages);
-
-  const start = (currentPage - 1) * PAGE_SIZE;
-  const visible = filteredRows.slice(start, start + PAGE_SIZE);
-
-  tableBody.innerHTML = visible.length
-    ? visible.map(row =>
-        `<tr>${activeColumns.map(col => cell(row, col)).join("")}</tr>`
-      ).join("")
-    : `<tr><td class="loading" colspan="${activeColumns.length}">No matching records found.</td></tr>`;
-
-  if ($("recordCount")) {
-    $("recordCount").textContent =
-      `Showing ${visible.length ? start + 1 : 0}–${Math.min(start + PAGE_SIZE, filteredRows.length)} of ${filteredRows.length} records`;
-  }
-
-  if ($("pageInfo")) {
-    $("pageInfo").textContent = `Page ${currentPage} of ${pages}`;
-  }
-
-  if ($("prevPage")) $("prevPage").disabled = currentPage <= 1;
-  if ($("nextPage")) $("nextPage").disabled = currentPage >= pages;
-}
-
-// 🧹 Clear Filters
-function clearFilters() {
-  if ($("searchBox")) $("searchBox").value = "";
-  if ($("userFilter")) $("userFilter").value = "";
-  if ($("dateFilter")) $("dateFilter").value = "all";
-  if ($("weekdayFilter")) $("weekdayFilter").value = "";
-  if ($("weekFilter")) $("weekFilter").value = "";
-  if ($("statusFilter")) $("statusFilter").value = "";
-  if ($("startDate")) $("startDate").value = "";
-  if ($("endDate")) $("endDate").value = "";
-  if ($("brandFilter")) $("brandFilter").value = "";
-  if ($("mrpFilter")) $("mrpFilter").value = "";
-
-  if ($("customDates")) $("customDates").classList.add("hidden");
-
-  if ($("customDateContainer")) {
-    $("customDateContainer").style.display = "none";
-  }
-
-  filterAndRender();
-}
-
-// 📤 Export CSV
-function exportCSV() {
-  if (!filteredRows.length) {
-    showToast("No data to export");
-    return;
-  }
-
-  const headings = Object.keys(filteredRows[0])
-    .filter(k => k !== "id");
-
-  const data = filteredRows.map(row =>
-    headings.map(k => row[k])
-  );
-
-  const csv = [headings, ...data].map(row =>
-    row.map(v =>
-      `"${String(v ?? "").replace(/"/g, '""')}"`
-    ).join(",")
-  ).join("\r\n");
-
-  const blob = new Blob(["\ufeff" + csv], {
-    type: "text/csv;charset=utf-8;"
-  });
-
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-
-  a.href = url;
-  a.download = `${currentSheet.replace(/[^a-z0-9_-]/gi, "_")}_export.csv`;
-
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-
-  URL.revokeObjectURL(url);
-}
-
-// 📱 Sidebar
-function toggleSidebar() {
-  if ($("sidebar")) $("sidebar").classList.toggle("open");
-  if ($("overlay")) $("overlay").classList.toggle("active");
-}
-
-// 🚀 Initialize Dashboard
-document.addEventListener("DOMContentLoaded", () => {
-  if ($("searchBox")) {
-    $("searchBox").addEventListener("input", filterAndRender);
-  }
-
-  [
-    "userFilter",
-    "dateFilter",
-    "weekdayFilter",
-    "weekFilter",
-    "statusFilter",
-    "startDate",
-    "endDate",
-    "brandFilter",
-    "mrpFilter"
-  ].forEach(id => {
-    if ($(id)) {
-      $(id).addEventListener("change", () => {
-        if (id === "dateFilter") {
-          const isCustom = $(id).value === "custom";
-
-          if ($("customDates")) {
-            $("customDates").classList.toggle("hidden", !isCustom);
-          }
-
-          if ($("customDateContainer")) {
-            $("customDateContainer").style.display =
-              isCustom ? "inline-flex" : "none";
-          }
+function getPosition() {
+    return new Promise((resolve, reject) => {
+        if (!navigator.geolocation) {
+            reject(new Error("GPS available nahi hai."));
+            return;
         }
 
-        filterAndRender();
-      });
+        navigator.geolocation.getCurrentPosition(
+            position => resolve({
+                lat: position.coords.latitude,
+                lng: position.coords.longitude
+            }),
+            error => reject(new Error(
+                error.code === 1
+                    ? "Location permission allow karein."
+                    : "Current location nahi mil paayi."
+            )),
+            {
+                enableHighAccuracy: false,
+                timeout: 7000,
+                maximumAge: 60000
+            }
+        );
+    });
+}
+
+async function locateMe() {
+    setStatus("GPS location search ho rahi hai...");
+
+    try {
+        currentLocation = await getPosition();
+
+        document.getElementById("gpsLabel").textContent =
+            "GPS connected";
+
+        drawMap();
+
+        map.setView(
+            [currentLocation.lat, currentLocation.lng],
+            15
+        );
+
+        setStatus(
+            "GPS connected. Delivery starting point fixed rahega."
+        );
+
+    } catch (e) {
+        setStatus(e.message);
     }
-  });
+}
 
-  if ($("clearBtn")) {
-    $("clearBtn").addEventListener("click", clearFilters);
-  }
+// ==========================================
+// OUTLET DATA CONVERSION
+// ==========================================
 
-  if ($("toggleFiltersBtn")) {
-    $("toggleFiltersBtn").addEventListener("click", () => {
-      const filters = $("filters");
+function makeOutlet(row, id) {
+    const lat = Number(row.Latitude);
+    const lng = Number(row.Longitude);
 
-      if (!filters) return;
+    if (
+        !Number.isFinite(lat) ||
+        !Number.isFinite(lng) ||
+        Math.abs(lat) > 90 ||
+        Math.abs(lng) > 180
+    ) {
+        return null;
+    }
 
-      const hidden = filters.classList.toggle("filters-hidden");
+    return {
+        id,
+        name: String(row["Outlet Name"] || "Unnamed Outlet"),
+        address: String(row.Address || ""),
+        lat,
+        lng,
+        link: String(row.Location || ""),
+        done: false,
+        skipped: false,
+        legKm: 0
+    };
+}
 
-      $("toggleFiltersBtn").textContent =
-        hidden ? "Show Filters" : "Hide Filters";
+// ==========================================
+// FAST OUTLET SEARCH
+// ==========================================
+
+async function loadOutlets() {
+    const ids = parseIds();
+    const btn = document.getElementById("findBtn");
+
+    if (!ids.length) {
+        setStatus("Pehle Outlet IDs enter karein.");
+        return;
+    }
+
+    const myToken = ++searchToken;
+    const signature = ids.join(",");
+
+    lastSearch = signature;
+
+    btn.disabled = true;
+    btn.textContent = "Searching...";
+    setStatus("Outlet search ho raha hai...");
+
+    try {
+        await ensureSheet();
+
+        if (myToken !== searchToken) return;
+        if (signature !== parseIds().join(",")) return;
+
+        const found = [];
+        const missing = [];
+
+        for (const id of ids) {
+            const row = outletLookup.get(id);
+
+            if (!row) {
+                missing.push(id);
+                continue;
+            }
+
+            const outlet = makeOutlet(row, id);
+
+            if (outlet) found.push(outlet);
+            else missing.push(id);
+        }
+
+        if (!found.length) {
+            throw new Error(
+                "Valid outlets nahi mile. Sheet mein Latitude aur Longitude check karein."
+            );
+        }
+
+        outlets = nearestOrder(found, START_LOCATION);
+
+        render();
+        drawMap();
+
+        let message = `${outlets.length} outlets mil gaye.`;
+        message += " Fixed starting point: 28.432970, 77.079961.";
+
+        if (missing.length) {
+            message += ` Not found/invalid: ${missing.join(", ")}`;
+        }
+
+        setStatus(message);
+
+    } catch (error) {
+        if (myToken === searchToken) {
+            setStatus(error.message || "Search error.");
+        }
+
+    } finally {
+        if (myToken === searchToken) {
+            btn.disabled = false;
+            btn.textContent = "Find Outlets & Show Map";
+        }
+    }
+}
+
+// ==========================================
+// AUTO SEARCH ON TYPING
+// ==========================================
+
+document.getElementById("ids").addEventListener("input", () => {
+    clearTimeout(searchTimer);
+
+    const ids = parseIds();
+    if (!ids.length) return;
+
+    searchTimer = setTimeout(() => {
+        const signature = parseIds().join(",");
+
+        if (signature && signature !== lastSearch) {
+            loadOutlets();
+        }
+    }, 450);
+});
+
+// ==========================================
+// NEAREST OUTLET ORDER
+// ==========================================
+
+function nearestOrder(items, start = START_LOCATION) {
+    const pool = [...items];
+    const ordered = [];
+
+    let current = start;
+
+    while (pool.length) {
+        let bestIndex = 0;
+        let bestDistance = Infinity;
+
+        for (let i = 0; i < pool.length; i++) {
+            const d = distance(current, pool[i]);
+
+            if (d < bestDistance) {
+                bestDistance = d;
+                bestIndex = i;
+            }
+        }
+
+        const next = pool.splice(bestIndex, 1)[0];
+
+        next.legKm = bestDistance;
+        ordered.push(next);
+        current = next;
+    }
+
+    return ordered;
+}
+
+// ==========================================
+// ROAD ROUTE OPTIMIZATION
+// ==========================================
+
+async function reorderRoute() {
+    if (!outlets.length) {
+        setStatus("Pehle outlets load karein.");
+        return;
+    }
+
+    if (outlets.length > 20) {
+        setStatus(
+            "Road optimization maximum 20 outlets ke liye available hai. Nearest-distance order use karein."
+        );
+        return;
+    }
+
+    const token = ++routeToken;
+
+    setStatus(
+        "Fixed starting point se road route optimize ho raha hai..."
+    );
+
+    try {
+        const coords = [
+            `${START_LOCATION.lng},${START_LOCATION.lat}`,
+            ...outlets.map(o => `${o.lng},${o.lat}`)
+        ].join(";");
+
+        const url =
+            `https://router.project-osrm.org/trip/v1/driving/${coords}` +
+            "?source=first&destination=last&roundtrip=false&overview=full&geometries=geojson&steps=false";
+
+        const response = await fetch(url);
+
+        if (!response.ok) throw new Error("Route server error.");
+
+        const json = await response.json();
+
+        if (token !== routeToken) return;
+
+        if (
+            json.code !== "Ok" ||
+            !json.waypoints ||
+            !json.trips?.[0]
+        ) {
+            throw new Error("Road route unavailable.");
+        }
+
+        const sorted = json.waypoints
+            .slice(1)
+            .map((w, i) => ({
+                outlet: outlets[i],
+                order: w.waypoint_index
+            }))
+            .sort((a, b) => a.order - b.order)
+            .map(x => x.outlet);
+
+        outlets = sorted;
+
+        let previous = START_LOCATION;
+
+        outlets.forEach(o => {
+            o.legKm = distance(previous, o);
+            previous = o;
+        });
+
+        render();
+        drawMap(json.trips[0].geometry);
+
+        setStatus(
+            "Road route ready. Starting point fixed hai. Traffic ke hisaab se actual time badal sakta hai."
+        );
+
+    } catch (error) {
+        if (token !== routeToken) return;
+
+        outlets = nearestOrder(outlets, START_LOCATION);
+
+        render();
+        drawMap();
+
+        setStatus(
+            "Road optimizer unavailable. Nearest-distance route dikhaya gaya hai."
+        );
+    }
+}
+
+// ==========================================
+// NEXT OUTLET INDEX
+// ==========================================
+
+function nextIndex() {
+    return outlets.findIndex(
+        o => !o.done && !o.skipped
+    );
+}
+
+// ==========================================
+// OUTLET MARKER
+// ==========================================
+
+function makePin(o, index) {
+    const state = o.done
+        ? "done"
+        : (index === nextIndex() ? "active" : "");
+
+    const numberColor = o.done
+        ? "#16a36a"
+        : (state === "active" ? "#e67e22" : "#183b65");
+
+    return L.divIcon({
+        className: "outlet-marker-icon",
+
+        html: `
+            <div class="outlet-marker-wrap" style="
+                position:relative;
+                width:1px;
+                height:1px;
+                overflow:visible;
+                pointer-events:none;
+            ">
+                <span class="pin-number" style="
+                    position:absolute;
+                    left:0;
+                    top:0;
+                    transform:translate(-50%,-50%);
+                    display:flex;
+                    align-items:center;
+                    justify-content:center;
+                    width:25px;
+                    height:25px;
+                    border-radius:50%;
+                    background:${numberColor};
+                    color:#ffffff;
+                    border:2px solid #ffffff;
+                    box-shadow:0 1px 5px rgba(0,0,0,.55);
+                    font-size:11px;
+                    font-weight:800;
+                    line-height:1;
+                    box-sizing:border-box;
+                    z-index:3;
+                ">${index + 1}</span>
+
+                <span class="pin-name"
+                    title="${safe(o.name)}"
+                    style="
+                        position:absolute;
+                        left:18px;
+                        top:0;
+                        transform:translateY(-50%);
+                        display:inline-block;
+                        background:rgba(255,255,255,.97);
+                        color:#142338;
+                        border:1px solid #183b65;
+                        border-radius:4px;
+                        padding:3px 5px;
+                        font-size:10px;
+                        font-weight:700;
+                        line-height:13px;
+                        white-space:nowrap;
+                        box-shadow:0 1px 3px rgba(0,0,0,.3);
+                        max-width:150px;
+                        overflow:hidden;
+                        text-overflow:ellipsis;
+                        box-sizing:border-box;
+                        z-index:4;
+                        pointer-events:auto;
+                    "
+                >${safe(o.name)}</span>
+            </div>
+        `,
+        iconSize: [1, 1],
+        iconAnchor: [0, 0]
     });
-  }
+}
 
-  if ($("compactToggle")) {
-    $("compactToggle").addEventListener("change", e => {
-      document.body.classList.toggle(
-        "compact-off",
-        !e.target.checked
-      );
+// ==========================================
+// SMART LABEL PLACEMENT
+// 8 DIRECTIONS + COLLISION CHECK
+// ==========================================
+
+function placeOutletNames() {
+    if (!map || !outletMarkers.length) return;
+
+    const placed = [];
+    const mapSize = map.getSize();
+
+    const directions = [
+        { name: "right", x: 1, y: 0 },
+        { name: "left", x: -1, y: 0 },
+        { name: "top", x: 0, y: -1 },
+        { name: "bottom", x: 0, y: 1 },
+        { name: "top-right", x: 1, y: -1 },
+        { name: "top-left", x: -1, y: -1 },
+        { name: "bottom-right", x: 1, y: 1 },
+        { name: "bottom-left", x: -1, y: 1 }
+    ];
+
+    const gap = 6;
+    const pointRadius = 17;
+
+    // Nearby markers are handled first.
+    const markerData = outletMarkers
+        .map((marker, index) => {
+            const element = marker.getElement();
+            if (!element) return null;
+
+            const label = element.querySelector(".pin-name");
+            if (!label) return null;
+
+            const point = map.latLngToContainerPoint(
+                marker.getLatLng()
+            );
+
+            return {
+                marker,
+                label,
+                point,
+                index,
+                width: label.offsetWidth,
+                height: label.offsetHeight
+            };
+        })
+        .filter(Boolean);
+
+    // Put longer labels first to give them more placement space.
+    markerData.sort((a, b) => {
+        const areaA = a.width * a.height;
+        const areaB = b.width * b.height;
+        return areaB - areaA;
     });
-  }
 
-  if ($("prevPage")) {
-    $("prevPage").addEventListener("click", () => {
-      if (currentPage > 1) {
-        currentPage--;
-        renderTable();
-      }
+    markerData.forEach(item => {
+        const {
+            label,
+            point,
+            width,
+            height
+        } = item;
+
+        let best = null;
+
+        directions.forEach(direction => {
+            let left;
+            let top;
+
+            if (direction.x === 1) {
+                left = point.x + pointRadius + gap;
+            } else if (direction.x === -1) {
+                left = point.x - pointRadius - gap - width;
+            } else {
+                left = point.x - width / 2;
+            }
+
+            if (direction.y === 1) {
+                top = point.y + pointRadius + gap;
+            } else if (direction.y === -1) {
+                top = point.y - pointRadius - gap - height;
+            } else {
+                top = point.y - height / 2;
+            }
+
+            const rect = {
+                left,
+                top,
+                right: left + width,
+                bottom: top + height
+            };
+
+            let overlapArea = 0;
+
+            placed.forEach(other => {
+                const overlapX = Math.max(
+                    0,
+                    Math.min(rect.right, other.right) -
+                    Math.max(rect.left, other.left)
+                );
+
+                const overlapY = Math.max(
+                    0,
+                    Math.min(rect.bottom, other.bottom) -
+                    Math.max(rect.top, other.top)
+                );
+
+                overlapArea += overlapX * overlapY;
+            });
+
+            // Avoid placing labels outside the visible map.
+            const outside =
+                Math.max(0, -rect.left) +
+                Math.max(0, rect.right - mapSize.x) +
+                Math.max(0, -rect.top) +
+                Math.max(0, rect.bottom - mapSize.y);
+
+            // Prefer labels close to their own marker.
+            const centerDistance = Math.hypot(
+                rect.left + width / 2 - point.x,
+                rect.top + height / 2 - point.y
+            );
+
+            const score =
+                overlapArea * 10000 +
+                outside * 1000 +
+                centerDistance;
+
+            if (!best || score < best.score) {
+                best = {
+                    rect,
+                    score,
+                    direction: direction.name
+                };
+            }
+        });
+
+        if (!best) return;
+
+        placed.push(best.rect);
+
+        // Position label relative to its own marker.
+        label.style.left =
+            `${best.rect.left - point.x}px`;
+
+        label.style.top =
+            `${best.rect.top - point.y}px`;
+
+        label.style.transform = "none";
+        label.dataset.position = best.direction;
     });
-  }
+}
 
-  if ($("nextPage")) {
-    $("nextPage").addEventListener("click", () => {
-      if (currentPage < Math.ceil(filteredRows.length / PAGE_SIZE)) {
-        currentPage++;
-        renderTable();
-      }
+function scheduleLabelPlacement() {
+    if (labelFrame) {
+        cancelAnimationFrame(labelFrame);
+    }
+
+    labelFrame = requestAnimationFrame(() => {
+        labelFrame = null;
+        placeOutletNames();
     });
-  }
+}
 
-  if ($("exportBtn")) {
-    $("exportBtn").addEventListener("click", exportCSV);
-  }
+// Recalculate after map movement and zoom.
+map.on("zoomend moveend", scheduleLabelPlacement);
 
-  if ($("darkModeBtn")) {
-    $("darkModeBtn").addEventListener("click", () => {
-      document.body.classList.toggle("dark-mode");
+window.addEventListener("resize", scheduleLabelPlacement);
+
+// ==========================================
+// DRAW MAP
+// ==========================================
+
+function drawMap(roadGeometry = null) {
+    markerLayer.clearLayers();
+    outletMarkers = [];
+
+    if (routeLayer) {
+        map.removeLayer(routeLayer);
+        routeLayer = null;
+    }
+
+    // FIXED STARTING POINT
+
+    L.marker(
+        [START_LOCATION.lat, START_LOCATION.lng],
+        {
+            icon: L.divIcon({
+                className: "",
+                html: `
+                    <div class="you-pin"
+                         style="
+                            background:#16a36a;
+                            width:16px;
+                            height:16px;
+                            border:3px solid #ffffff;
+                            border-radius:50%;
+                            box-shadow:0 1px 5px rgba(0,0,0,.5);
+                         ">
+                    </div>
+                `,
+                iconSize: [22, 22],
+                iconAnchor: [11, 11]
+            })
+        }
+    )
+        .addTo(markerLayer)
+        .bindPopup("Fixed Delivery Starting Point");
+
+    // OPTIONAL CURRENT GPS MARKER
+
+    if (currentLocation) {
+        L.marker(
+            [currentLocation.lat, currentLocation.lng],
+            {
+                icon: L.divIcon({
+                    className: "",
+                    html: `
+                        <div class="you-pin"
+                             style="
+                                background:#2478e8;
+                                width:16px;
+                                height:16px;
+                                border:3px solid #ffffff;
+                                border-radius:50%;
+                                box-shadow:0 1px 5px rgba(0,0,0,.5);
+                             ">
+                        </div>
+                    `,
+                    iconSize: [22, 22],
+                    iconAnchor: [11, 11]
+                })
+            }
+        )
+            .addTo(markerLayer)
+            .bindPopup("Your Current Location");
+    }
+
+    const coords = [];
+
+    outlets.forEach((o, i) => {
+        const marker = L.marker(
+            [o.lat, o.lng],
+            {
+                icon: makePin(o, i),
+                keyboard: true,
+                riseOnHover: true,
+                zIndexOffset: 1000 - i
+            }
+        ).addTo(markerLayer);
+
+        outletMarkers.push(marker);
+
+        marker.bindPopup(`
+            <b>${i + 1}. ${safe(o.name)}</b>
+            <br>Outlet ID: ${safe(o.id)}
+            <br>${safe(o.address)}
+            <br>
+            <button onclick="navigateTo('${safe(o.id)}')">
+                Navigate
+            </button>
+        `);
+
+        coords.push([o.lat, o.lng]);
     });
-  }
 
-  document.querySelectorAll("[data-sheet], .tab-btn").forEach(button => {
-    button.addEventListener("click", () => {
-      const targetSheet =
-        button.dataset.sheet ||
-        button.getAttribute("onclick")?.match(/'([^']+)'/)?.[1] ||
-        button.textContent.trim();
+    // ROAD GEOMETRY
 
-      switchSheet(targetSheet, button);
+    if (roadGeometry?.coordinates) {
+        routeLayer = L.geoJSON(roadGeometry, {
+            style: {
+                color: "#1769e0",
+                weight: 5,
+                opacity: 0.8
+            }
+        }).addTo(map);
+
+    } else {
+        const line = [
+            [START_LOCATION.lat, START_LOCATION.lng],
+            ...coords
+        ];
+
+        if (line.length > 1) {
+            routeLayer = L.polyline(line, {
+                color: "#1769e0",
+                weight: 4,
+                dashArray: "8 7",
+                opacity: 0.8
+            }).addTo(map);
+        }
+    }
+
+    // MAP ZOOM
+
+    const bounds = [
+        [START_LOCATION.lat, START_LOCATION.lng],
+        ...coords
+    ];
+
+    if (bounds.length > 1) {
+        map.fitBounds(bounds, {
+            padding: [35, 35],
+            maxZoom: 15
+        });
+
+    } else {
+        map.setView(
+            [START_LOCATION.lat, START_LOCATION.lng],
+            13
+        );
+    }
+
+    requestAnimationFrame(() => {
+        map.invalidateSize(false);
+        scheduleLabelPlacement();
     });
-  });
+}
 
-  currentSheet = "outstanding";
-  loadSheetData();
+// ==========================================
+// DELIVERY LIST
+// ==========================================
+
+function render() {
+    const list = document.getElementById("stopList");
+
+    list.innerHTML = "";
+
+    outlets.forEach((o, i) => {
+        const div = document.createElement("div");
+
+        div.className =
+            "stop" +
+            (o.done ? " done" : "") +
+            (o.skipped ? " skipped" : "");
+
+        div.innerHTML = `
+            <div class="stop-no">
+                ${o.done ? "✓" : i + 1}
+            </div>
+
+            <div class="stop-main">
+                <div class="stop-name">
+                    ${safe(o.name)}
+                </div>
+
+                <div class="stop-meta">
+                    ID: ${safe(o.id)}
+                    <br>
+                    ${safe(o.address || "Address not available")}
+                    <br>
+                    ${Number(o.legKm || 0).toFixed(1)} km approx.
+                </div>
+
+                <span class="tag">
+                    ${
+                        o.done ? "DELIVERED" :
+                        o.skipped ? "SKIPPED" :
+                        i === nextIndex() ? "NEXT STOP" :
+                        "PENDING"
+                    }
+                </span>
+            </div>
+
+            <div class="stop-actions">
+                <button class="secondary"
+                    onclick="navigateTo('${safe(o.id)}')">
+                    Go
+                </button>
+
+                <button class="${o.done ? "warning" : "success"}"
+                    onclick="toggleDone('${safe(o.id)}')">
+                    ${o.done ? "Undo" : "Delivered"}
+                </button>
+
+                <button class="danger"
+                    onclick="skipStop('${safe(o.id)}')">
+                    Skip
+                </button>
+            </div>
+        `;
+
+        list.appendChild(div);
+    });
+
+    const done = outlets.filter(o => o.done).length;
+
+    const pending = outlets.filter(
+        o => !o.done && !o.skipped
+    ).length;
+
+    document.getElementById("totalCount").textContent =
+        outlets.length;
+
+    document.getElementById("doneCount").textContent =
+        done;
+
+    document.getElementById("pendingCount").textContent =
+        pending;
+
+    const ni = nextIndex();
+
+    document.getElementById("nextInfo").textContent =
+        ni < 0
+            ? (outlets.length
+                ? "All outlets processed."
+                : "No route loaded.")
+            : `Next: ${outlets[ni].name} (ID ${outlets[ni].id})`;
+}
+
+// ==========================================
+// DELIVERED / UNDO
+// ==========================================
+
+function toggleDone(id) {
+    const o = outlets.find(x => x.id === id);
+
+    if (!o) return;
+
+    o.done = !o.done;
+
+    if (o.done) {
+        o.skipped = false;
+    }
+
+    render();
+    drawMap();
+}
+
+// ==========================================
+// SKIP OUTLET
+// ==========================================
+
+function skipStop(id) {
+    const o = outlets.find(x => x.id === id);
+
+    if (!o) return;
+
+    o.skipped = !o.skipped;
+
+    if (o.skipped) {
+        o.done = false;
+    }
+
+    render();
+    drawMap();
+}
+
+// ==========================================
+// GOOGLE MAPS NAVIGATION
+// ==========================================
+
+function navigateTo(id) {
+    const o = outlets.find(x => x.id === id);
+
+    if (!o) return;
+
+    const url =
+        `https://www.google.com/maps/dir/?api=1` +
+        `&origin=${START_LOCATION.lat},${START_LOCATION.lng}` +
+        `&destination=${o.lat},${o.lng}` +
+        `&travelmode=driving`;
+
+    window.open(url, "_blank");
+}
+
+// ==========================================
+// NEXT OUTLET
+// ==========================================
+
+function openNext() {
+    const i = nextIndex();
+
+    if (i < 0) {
+        setStatus("Koi pending outlet nahi hai.");
+        return;
+    }
+
+    navigateTo(outlets[i].id);
+}
+
+// ==========================================
+// FULL ROUTE
+// ==========================================
+
+function openFullRoute() {
+    const pending = outlets.filter(
+        o => !o.done && !o.skipped
+    );
+
+    if (!pending.length) {
+        setStatus("Koi pending outlet nahi hai.");
+        return;
+    }
+
+    const destination = pending[pending.length - 1];
+
+    const waypoints = pending
+        .slice(0, -1)
+        .map(o => `${o.lat},${o.lng}`)
+        .join("|");
+
+    let url =
+        `https://www.google.com/maps/dir/?api=1` +
+        `&origin=${START_LOCATION.lat},${START_LOCATION.lng}` +
+        `&destination=${destination.lat},${destination.lng}` +
+        `&travelmode=driving`;
+
+    if (waypoints) {
+        url += `&waypoints=${encodeURIComponent(waypoints)}`;
+    }
+
+    window.open(url, "_blank");
+}
+
+// ==========================================
+// COPY ROUTE
+// ==========================================
+
+function copyRoute() {
+    if (!outlets.length) {
+        setStatus("Pehle outlets load karein.");
+        return;
+    }
+
+    const pending = outlets.filter(
+        o => !o.done && !o.skipped
+    );
+
+    if (!pending.length) {
+        setStatus("Koi pending outlet nahi hai.");
+        return;
+    }
+
+    let message = "📋 *ALL OUTLET DETAILS* 📋\n\n";
+
+    let totalDistance = 0;
+    let previous = START_LOCATION;
+
+    pending.forEach((o, i) => {
+        const km = distance(previous, o);
+        totalDistance += km;
+
+        const mapUrl =
+            `https://www.google.com/maps?q=${o.lat},${o.lng}`;
+
+        message +=
+            `${i + 1}. *${o.name}*\n` +
+            `🆔 ID: ${o.id}\n` +
+            `📍 ${o.address || ""}\n` +
+            `📏 Distance: ${km.toFixed(2)} KM approx.\n` +
+            `🔗 ${mapUrl}\n` +
+            `------------------\n\n`;
+
+        previous = o;
+    });
+
+    message +=
+        `📊 *TOTAL SUMMARY*\n` +
+        `Starting Point: ${START_LOCATION.lat}, ${START_LOCATION.lng}\n` +
+        `Total Outlets: ${pending.length}\n` +
+        `Total Distance: ${totalDistance.toFixed(2)} KM approx.\n`;
+
+    copyText(message);
+}
+
+function copyAllDetails() {
+    copyRoute();
+}
+
+async function copyText(text) {
+    try {
+        if (navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(text);
+
+        } else {
+            const temp = document.createElement("textarea");
+
+            temp.value = text;
+            document.body.appendChild(temp);
+
+            temp.select();
+            document.execCommand("copy");
+
+            temp.remove();
+        }
+
+        setStatus("Route details copied.");
+
+    } catch (e) {
+        setStatus("Copy nahi ho paya. HTTPS website use karein.");
+    }
+}
+
+// ==========================================
+// INITIAL STARTUP
+// ==========================================
+
+// GPS is NOT required for outlet search.
+
+document.getElementById("gpsLabel").textContent =
+    "GPS optional";
+
+// Show fixed starting point immediately.
+drawMap();
+
+// Start loading Sheet data in the background.
+ensureSheet().catch(error => {
+    console.warn(error);
+
+    setStatus(
+        "Google Sheet load nahi hui. Internet check karein."
+    );
 });
