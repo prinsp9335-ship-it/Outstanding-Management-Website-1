@@ -1,28 +1,108 @@
-
 <!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#142746">
   <title>ASCEND | Outstanding Dashboard</title>
   <link rel="stylesheet" href="style.css">
   <link rel="icon" type="image/png" href="./Logo-1.webp">
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+
+  <!-- Mobile layout additions; desktop styling remains in style.css -->
+  <style>
+    .mobile-cards { display: none; }
+
+    @media (max-width: 700px) {
+      body { overflow-x: hidden; }
+      .sidebar { width: 270px; transform: translateX(-105%); transition: transform .22s ease; }
+      .sidebar.open { transform: translateX(0); }
+      .overlay.active {
+        display: block; position: fixed; inset: 0; z-index: 25;
+        background: rgba(7, 22, 44, .58);
+      }
+      .main { margin-left: 0; width: 100%; padding: 0 8px 12px; }
+      .topbar { margin: 0 -8px 9px; padding: 0 10px; height: 60px; }
+      .menu-btn {
+        display: inline-flex; align-items: center; justify-content: center;
+        width: 34px; height: 34px; border: 0; border-radius: 7px;
+        background: rgba(255,255,255,.12); color: #fff; font-size: 19px;
+      }
+      h1 { font-size: 14px; }
+      .heading { gap: 8px; min-width: 0; }
+      .heading > div { min-width: 0; }
+      .heading small { font-size: 7px; }
+      .refresh-btn { padding: 8px 10px; font-size: 10px; }
+      .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+      .stat-card { min-height: 76px; padding: 8px 7px; gap: 6px; }
+      .stat-icon { width: 25px; height: 25px; flex-basis: 25px; font-size: 13px; }
+      .stat-card small { font-size: 7px; white-space: normal; }
+      .stat-card h2 { font-size: clamp(12px, 3.8vw, 16px); }
+      .stat-card p { font-size: 8px; }
+      .filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; padding: 8px; }
+      .filters input[type="search"] { grid-column: 1 / -1; width: 100%; min-width: 0; }
+      .filters select { width: 100%; max-width: none; min-width: 0; }
+      .filters .small-btn, .filters .clear-btn { width: 100%; }
+      .custom-dates { grid-column: 1 / -1; flex-wrap: wrap; }
+      .custom-dates label { display: flex; align-items: center; gap: 5px; }
+      .custom-dates input { min-width: 0; width: 130px; }
+      .table-heading { align-items: flex-start; padding: 10px; }
+      .table-heading h3 { font-size: 12px; }
+      .table-heading p { font-size: 8px; }
+      .table-actions { flex-wrap: wrap; justify-content: flex-end; }
+      .table-actions label { font-size: 8px; }
+      .table-scroll { display: none; }
+      .mobile-cards { display: grid; gap: 9px; padding: 9px; }
+      .mobile-bill-card {
+        min-width: 0; padding: 11px; border: 1px solid var(--line);
+        border-radius: 10px; background: var(--surface);
+        box-shadow: 0 2px 8px rgba(20,39,70,.06);
+      }
+      .mobile-card-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+      .mobile-card-title { display: grid; gap: 4px; min-width: 0; }
+      .mobile-bill-number { color: var(--teal); font-size: 11px; font-weight: 800; overflow-wrap: anywhere; }
+      .mobile-outlet-name { color: var(--text); font-size: 12px; font-weight: 700; line-height: 1.35; overflow-wrap: anywhere; }
+      .mobile-card-top .status-badge { flex-shrink: 0; }
+      .mobile-card-meta { display: flex; flex-wrap: wrap; gap: 5px 12px; margin-top: 7px; color: var(--muted); font-size: 9px; }
+      .mobile-money-grid { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 6px; margin-top: 10px; }
+      .mobile-money-item { min-width: 0; padding: 8px 6px; border-radius: 7px; background: var(--bg); }
+      .mobile-money-item small { display: block; color: var(--muted); font-size: 8px; margin-bottom: 5px; }
+      .mobile-money-item strong { display: block; color: var(--text); font-size: 11px; overflow-wrap: anywhere; }
+      .mobile-money-item.recovery strong { color: var(--green); }
+      .mobile-money-item.pending strong { color: var(--red); }
+      .mobile-details-grid { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 8px; margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--line); }
+      .mobile-detail { display: grid; gap: 3px; min-width: 0; }
+      .mobile-detail-label { color: var(--muted); font-size: 8px; }
+      .mobile-detail-value { color: var(--text); font-size: 9px; overflow-wrap: anywhere; }
+      .mobile-detail-value a { color: var(--blue); }
+      .mobile-empty { padding: 24px 10px; text-align: center; color: var(--muted); font-size: 11px; }
+      .table-footer { align-items: center; flex-wrap: wrap; padding: 9px; }
+      .pagination { gap: 5px; }
+      .pagination button { padding: 7px 8px; font-size: 9px; }
+      .toast { left: 10px; right: 10px; bottom: 12px; text-align: center; }
+      body.dark-mode .mobile-bill-card { box-shadow: none; }
+    }
+
+    @media (max-width: 360px) {
+      .mobile-money-grid { grid-template-columns: 1fr 1fr; }
+      .mobile-money-item:first-child { grid-column: 1 / -1; }
+      .mobile-details-grid { grid-template-columns: 1fr; }
+      .refresh-btn { padding: 7px 8px; }
+    }
+  </style>
 </head>
 <body>
 
 <div id="overlay" class="overlay" onclick="toggleSidebar()"></div>
 
 <aside class="sidebar" id="sidebar">
-  
-<div class="brand">
-  <img onclick="loadSheetData()" src="./Logo-1.webp" alt="ASCEND Logo" class="brand-logo ">
-  <div>
-    <b>ASCEND</b>
-    <small>Finance Workspace</small>
+  <div class="brand">
+    <img onclick="loadSheetData()" src="./Logo-1.webp" alt="ASCEND Logo" class="brand-logo">
+    <div>
+      <b>ASCEND</b>
+      <small>Finance Workspace</small>
+    </div>
   </div>
-</div>
-
 
   <p class="nav-label">WORKSPACE</p>
   <nav>
@@ -32,7 +112,7 @@
     <button class="nav-btn" data-sheet="Recovery">↻ Recovery</button>
     <button class="nav-btn" data-sheet="DA Sheet">▣ DA Sheet</button>
     <button class="nav-btn" data-sheet="sku_master_data">⬡ SKU Master</button>
-    <a class="nav-btn" href="https://prinsp9335-ship-it.github.io/location-finder/" target="_blank">⌖ Outlet Finder ↗</a>
+    <a class="nav-btn" href="https://prinsp9335-ship-it.github.io/location-finder/" target="_blank" rel="noopener noreferrer">⌖ Outlet Finder ↗</a>
   </nav>
 
   <button id="darkModeBtn" class="nav-btn">◐ Dark / Light Mode</button>
@@ -46,7 +126,7 @@
 <main class="main">
   <header class="topbar">
     <div class="heading">
-      <button id="menuBtn" class="menu-btn" onclick="toggleSidebar()">☰</button>
+      <button id="menuBtn" class="menu-btn" onclick="toggleSidebar()" aria-label="Open menu">☰</button>
       <div>
         <small>FINANCE & DISTRIBUTION</small>
         <h1 id="pageTitle">Outstanding Overview</h1>
@@ -76,9 +156,7 @@
 
   <section class="filters" id="filters">
     <input id="searchBox" type="search" placeholder="Search outlet, bill no, rider, GTM...">
-
     <select id="userFilter"><option value="">All GTM / Users</option></select>
-
     <select id="dateFilter">
       <option value="all">Dates</option>
       <option value="today">Today</option>
@@ -86,26 +164,19 @@
       <option value="30">Last 30 Days</option>
       <option value="custom">Custom Dates</option>
     </select>
-
     <select id="weekdayFilter">
       <option value="">Weekdays</option>
-      <option>Monday</option><option>Tuesday</option>
-      <option>Wednesday</option><option>Thursday</option>
-      <option>Friday</option><option>Saturday</option><option>Sunday</option>
+      <option>Monday</option><option>Tuesday</option><option>Wednesday</option>
+      <option>Thursday</option><option>Friday</option><option>Saturday</option><option>Sunday</option>
     </select>
-
-
-
     <select id="statusFilter">
       <option value="">Statuses</option>
       <option value="paid">Paid</option>
       <option value="part">Part Paid</option>
       <option value="due">Due</option>
     </select>
-
     <button class="small-btn" id="toggleFiltersBtn">Hide Filters</button>
     <button class="clear-btn" id="clearBtn">Clear</button>
-
     <div id="customDates" class="custom-dates hidden">
       <label>From <input type="date" id="startDate"></label>
       <label>To <input type="date" id="endDate"></label>
@@ -120,16 +191,18 @@
         <button class="small-btn" id="exportBtn">↓ Export CSV</button>
       </div>
     </div>
-    
 
     <div class="table-scroll">
       <table>
         <thead id="tableHead"></thead>
         <tbody id="tableBody">
-          <tr><td class="loading" colspan="13">Configure your data source in script.js.</td></tr>
+          <tr><td class="loading" colspan="13">Loading dashboard...</td></tr>
         </tbody>
       </table>
     </div>
+
+    <!-- Mobile cards are generated from the same rows as the desktop table -->
+    <div id="mobileCards" class="mobile-cards"></div>
 
     <footer class="table-footer">
       <span id="recordCount">0 records</span>
