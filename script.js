@@ -1,5 +1,3 @@
-
-
 // ⚡ Supabase Configuration
 const SUPABASE_URL = "https://vwmmekqsncajubsqoitd.supabase.co";
 const SUPABASE_ANON_KEY = "sb_publishable_saFTZ0xJ4l1yoEUCeDNmZQ_2IonEsgU";
@@ -626,8 +624,15 @@ function filterAndRender() {
 
     return true;
   });
-// Yeh rahi wo 1 line jo yahan lagani hai:
-  if (!sortKey && filteredRows.length > 0) { sortKey = Object.keys(filteredRows[0]).find(k => ["bill_no", "billno", "bill number", "bill no"].includes(keyName(k))) || ""; sortDirection = 1; }
+
+  // Yeh rahi wo 1 line jo yahan lagani hai:
+  if (!sortKey && filteredRows.length > 0) {
+    sortKey = Object.keys(filteredRows[0]).find(k =>
+      ["bill_no", "billno", "bill number", "bill no"].includes(keyName(k))
+    ) || "";
+    sortDirection = 1;
+  }
+
   if (sortKey) {
     filteredRows.sort((a, b) => {
       const av = get(a, [sortKey]);
@@ -711,7 +716,7 @@ const defaultColumns = [
   ["Rider", ["Rider Name", "Rider_Name", "Rider", "DA"], "text"],
   ["Status", ["Status", "Payment Status", "Bill Status"], "status"],
   ["Description", ["Description", "Description", "Description"]],
-   ["Reating", ["Reating", "Reating.", "Outlet Rating","Reting..."], "text"]
+  ["Reating", ["Reating", "Reating.", "Outlet Rating","Reting..."], "text"]
 ];
 
 // 🧾 Master_Sales_Data — EXACT 18 COLUMNS
@@ -758,6 +763,7 @@ const daSheetColumns = [
   ["Rider", ["Rider", "Rider Name", "Rider_Name", "DA"], "text"],
   ["Reating", ["Reating", "Reating.", "Outlet Rating"], "text"]
 ];
+
 const finalDataColumns = [
   ["Distributor", ["Distributor"], "text"],
   ["Date", ["Date", "Sale Date"], "date"],
@@ -838,6 +844,90 @@ function cell(row, column) {
   return `<td>${escapeHTML(stringVal || "—")}</td>`;
 }
 
+// 📱 Mobile Card Rendering
+function renderMobileCards(columns, rows) {
+  const container = $("mobileCards");
+  if (!container) return;
+
+  if (!rows.length) {
+    container.innerHTML = '<div class="mobile-empty">No matching records found.</div>';
+    return;
+  }
+
+  const findColumn = (patterns, preferredType) => {
+    return columns.find(col => {
+      const label = String(col[0] || "").toLowerCase();
+      const type = col[2] || "";
+      return (preferredType && type === preferredType) ||
+        patterns.some(pattern => label.includes(pattern));
+    });
+  };
+
+  const billCol = findColumn(["bill no", "bill number"], null);
+  const outletCol = findColumn(["outlet name", "outlet_name", "outlet"], null);
+  const dateCol = findColumn(["sale date", "delivery date", "date"], null);
+  const userCol = findColumn(["gtm", "user", "salesperson"], null);
+  const amountCol = findColumn([], "amount") || findColumn(["amount"], null);
+  const recoveryCol = findColumn([], "recovery") || findColumn(["recovery"], null);
+  const pendingCol = findColumn([], "pending") || findColumn(["pending", "outstanding"], null);
+  const statusCol = findColumn([], "status") || findColumn(["status"], null);
+
+  const primary = new Set(
+    [billCol, outletCol, dateCol, userCol, amountCol, recoveryCol, pendingCol, statusCol]
+      .filter(Boolean)
+  );
+
+  const renderValue = (row, col) => {
+    if (!col) return "—";
+    return cell(row, col).replace(/^<td[^>]*>/i, "").replace(/<\/td>$/i, "");
+  };
+
+  const detailColumns = columns.filter(col => !primary.has(col));
+
+  container.innerHTML = rows.map((row, index) => {
+    const bill = renderValue(row, billCol);
+    const outlet = renderValue(row, outletCol);
+    const date = renderValue(row, dateCol);
+    const user = renderValue(row, userCol);
+    const amountValue = renderValue(row, amountCol);
+    const recoveryValue = renderValue(row, recoveryCol);
+    const pendingValue = renderValue(row, pendingCol);
+    const statusValue = statusHTML(row);
+
+    const details = detailColumns.map(col => `
+      <div class="mobile-detail">
+        <span class="mobile-detail-label">${escapeHTML(col[0])}</span>
+        <span class="mobile-detail-value">${renderValue(row, col)}</span>
+      </div>
+    `).join("");
+
+    return `
+      <article class="mobile-bill-card">
+        <div class="mobile-card-top">
+          <div class="mobile-card-title">
+            <span class="mobile-bill-number">${billCol ? bill : `Record ${index + 1}`}</span>
+            <span class="mobile-outlet-name">${outlet}</span>
+          </div>
+          ${statusValue}
+        </div>
+
+        <div class="mobile-card-meta">
+          ${dateCol ? `<span>${date}</span>` : ""}
+          ${userCol ? `<span>${user}</span>` : ""}
+        </div>
+
+        <div class="mobile-money-grid">
+          ${amountCol ? `<div class="mobile-money-item"><small>Bill Amount</small><strong>${amountValue}</strong></div>` : ""}
+          ${recoveryCol ? `<div class="mobile-money-item recovery"><small>Recovery</small><strong>${recoveryValue}</strong></div>` : ""}
+          ${pendingCol ? `<div class="mobile-money-item pending"><small>Pending</small><strong>${pendingValue}</strong></div>` : ""}
+        </div>
+
+        ${details ? `<div class="mobile-details-grid">${details}</div>` : ""}
+      </article>
+    `;
+  }).join("");
+}
+
 // 📊 Main Table Rendering
 function renderTable() {
   const tableHead = $("tableHead");
@@ -849,18 +939,18 @@ function renderTable() {
   const sheetName = currentSheet.toLowerCase();
 
   if (sheetName === "master_sales_data") {
-  activeColumns = masterSalesColumns;
+    activeColumns = masterSalesColumns;
 
-} else if (sheetName === "da sheet") {
-  activeColumns = daSheetColumns;
+  } else if (sheetName === "da sheet") {
+    activeColumns = daSheetColumns;
 
-} else if (sheetName === "final data") {
-  activeColumns = finalDataColumns;
+  } else if (sheetName === "final data") {
+    activeColumns = finalDataColumns;
 
-} else if (sheetName === "sku_master_data") {
-  if (filteredRows.length > 0) {
-    const keys = Object.keys(filteredRows[0])
-      .filter(k => k !== "id");
+  } else if (sheetName === "sku_master_data") {
+    if (filteredRows.length > 0) {
+      const keys = Object.keys(filteredRows[0])
+        .filter(k => k !== "id");
 
       activeColumns = keys.map(k => [
         k.replace(/_/g, " "),
@@ -917,6 +1007,9 @@ function renderTable() {
         `<tr>${activeColumns.map(col => cell(row, col)).join("")}</tr>`
       ).join("")
     : `<tr><td class="loading" colspan="${activeColumns.length}">No matching records found.</td></tr>`;
+
+  // Mobile cards use the same filtered, sorted and paginated rows.
+  renderMobileCards(activeColumns, visible);
 
   if ($("recordCount")) {
     $("recordCount").textContent =
